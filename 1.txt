@@ -1,0 +1,372 @@
+/*
+ * ============================================================
+ *  FIRMWARE DEL VEHÍCULO - ESP32-CAM (AI-Thinker)   · versión 2
+ *  Proyecto VisionCar · Célula 7°A
+ * ============================================================
+ *  Este programa NO toma decisiones. Solo hace 3 cosas:
+ *    1. Transmite video MJPEG por Wi-Fi  -> http://IP:81/stream
+ *    2. Recibe comandos por UDP (puerto 4210) y mueve los motores
+ *    3. FAIL-SAFE: si no llegan comandos en FAILSAFE_MS, se detiene
+ *
+ *  Formato del comando UDP (texto):
+ *     CLAVE;SEQ;COMANDO;P1;P2
+ *
+ *     AVANZAR, RETROCEDER, GIRAR_IZQ, GIRAR_DER:  P1 = velocidad 0-255
+ *                                                 (0 = velocidad por defecto)
+ *     MOVER:   P1 = rueda izquierda, P2 = rueda derecha (-255 a 255)
+ *              -> lo usa el seguimiento de carril para giros suaves
+ *     DETENER: sin parámetros
+ *
+ *     Ejemplos:  "visioncar7a;57;AVANZAR;200"
+ *                "visioncar7a;58;MOVER;180;120"
+ *                "visioncar7a;59;DETENER"
+ *
+ *  Respuesta del auto:  ACK;SEQ  (válido)   ERR;SEQ  (comando desconocido)
+ *  Clave incorrecta o SEQ repetido/viejo: se ignora y NO responde.
+ *
+ *  Placa en Arduino: "ESP32 Wrover Module" (Upload Speed 115200,
+ *  Flash Mode DIO, Partition Scheme Huge APP, PSRAM Enabled)
+ * ============================================================
+ */
+
+#include "esp_camera.h"
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include "esp_http_server.h"
+#include <WiFiMulti.h>
+
+// ==================== CONFIGURACIÓN ====================
+const char* REDES[][2] = {
+  {"iPhone",   "Gadis1010"},
+  {"kjefbhbgrkgtrbkhjgnk", "NogAAa122903"},
+};
+WiFiMulti wifiMulti;
+
+// Clave compartida: debe ser IGUAL en la laptop (config.json)
+const char* CLAVE = "visioncar7a";              // <-- pueden cambiarla
+
+const uint16_t UDP_PORT    = 4210;  // puerto donde escucha comandos
+const uint32_t FAILSAFE_MS = 500;   // sin comandos por este tiempo -> DETENER
+
+// Pines hacia el L298N (confirmados con el cableado del kit)
+const int PIN_IN1 = 14;  // cable verde   -> IN1
+const int PIN_IN2 = 15;  // cable azul    -> IN2
+const int PIN_IN3 = 13;  // cable naranja -> IN3
+const int PIN_IN4 = 12;  // cable amarillo-> IN4
+
+// ---------- Corrección del sentido de los motores ----------
+// W hace que las ruedas vayan hacia ATRÁS  -> INVERTIR_IZQ y INVERTIR_DER = true
+// Solo UNA rueda gira al revés              -> invertir solo esa
+// A y D están intercambiadas                -> INTERCAMBIAR_MOTORES = true
+const bool INVERTIR_IZQ         = true;
+const bool INVERTIR_DER         = true;
+const bool INTERCAMBIAR_MOTORES = false;
+
+// Velocidades (0-255)
+const int VEL_DEFECTO = 200;   // si la laptop manda 0
+const int VEL_GIRO    = 170;
+const int VEL_MINIMA  = 110;   // debajo de esto los motores TT no giran
+
+// Si el carrito se desvía yendo recto, bajen un poco el motor más rápido
+const float FACTOR_IZQ = 0.96;
+const float FACTOR_DER = 1.00;
+
+// Si la imagen se ve de cabeza o en espejo, cambien a true
+const bool VOLTEAR_VERTICAL  = false;
+const bool ESPEJO_HORIZONTAL = true;
+
+// PWM. El canal 0 lo usa la cámara; los motores usan 2, 3, 4 y 5.
+const int PWM_FREQ = 1000;
+const int PWM_RES  = 8;
+
+// ============ PINES DE LA CÁMARA (AI-Thinker) ============
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
+#define LED_FLASH_PIN      4
+
+// ==================== VARIABLES ====================
+WiFiUDP udp;
+String   comandoActual   = "DETENER";
+uint32_t ultimoComandoMs = 0;
+long     ultimoSeq       = 0;
+bool     enFailsafe      = true;   // arranca detenido
+httpd_handle_t servidorStream = NULL;
+
+// ==================== MOTORES ====================
+// Compatible con el paquete esp32 2.x (PWM por canal) y 3.x (PWM por pin).
+const int CANAL_IN1 = 2, CANAL_IN2 = 3, CANAL_IN3 = 4, CANAL_IN4 = 5;
+
+void escribirPWM(int pin, int canal, int valor) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(pin, valor);
+#else
+  ledcWrite(canal, valor);
+#endif
+}
+
+void prepararPWM(int pin, int canal) {
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttachChannel(pin, PWM_FREQ, PWM_RES, canal);
+#else
+  ledcSetup(canal, PWM_FREQ, PWM_RES);
+  ledcAttachPin(pin, canal);
+#endif
+}
+
+// Ajusta una velocidad: factor del motor y velocidad mínima
+int ajustar(int vel, float factor) {
+  if (vel == 0) return 0;
+  int signo = vel > 0 ? 1 : -1;
+  int v = (int)(abs(vel) * factor);
+  if (v < VEL_MINIMA) v = VEL_MINIMA;
+  if (v > 255) v = 255;
+  return signo * v;
+}
+
+// vel va de -255 (reversa) a 255 (adelante)
+void motor(int pinA, int canalA, int pinB, int canalB, int vel) {
+  if (vel > 0)      { escribirPWM(pinA, canalA, vel); escribirPWM(pinB, canalB, 0);    }
+  else if (vel < 0) { escribirPWM(pinA, canalA, 0);   escribirPWM(pinB, canalB, -vel); }
+  else              { escribirPWM(pinA, canalA, 0);   escribirPWM(pinB, canalB, 0);    }
+}
+
+void mover(int izq, int der) {
+  izq = constrain(izq, -255, 255);
+  der = constrain(der, -255, 255);
+  if (INTERCAMBIAR_MOTORES) { int t = izq; izq = der; der = t; }
+  if (INVERTIR_IZQ) izq = -izq;
+  if (INVERTIR_DER) der = -der;
+  motor(PIN_IN1, CANAL_IN1, PIN_IN2, CANAL_IN2, ajustar(izq, FACTOR_IZQ));
+  motor(PIN_IN3, CANAL_IN3, PIN_IN4, CANAL_IN4, ajustar(der, FACTOR_DER));
+}
+
+void iniciarMotores() {
+  prepararPWM(PIN_IN1, CANAL_IN1);
+  prepararPWM(PIN_IN2, CANAL_IN2);
+  prepararPWM(PIN_IN3, CANAL_IN3);
+  prepararPWM(PIN_IN4, CANAL_IN4);
+  mover(0, 0);
+}
+
+bool esComandoValido(const String& c) {
+  return c == "AVANZAR" || c == "DETENER" || c == "GIRAR_IZQ" ||
+         c == "GIRAR_DER" || c == "RETROCEDER" || c == "MOVER";
+}
+
+void aplicarComando(const String& c, int p1, int p2) {
+  if (c == "MOVER") { mover(p1, p2); return; }
+
+  bool esGiro = (c == "GIRAR_IZQ" || c == "GIRAR_DER");
+  int vel = p1;
+  if (vel <= 0 || vel > 255) vel = esGiro ? VEL_GIRO : VEL_DEFECTO;
+
+  if      (c == "AVANZAR")    mover( vel,  vel);
+  else if (c == "RETROCEDER") mover(-vel, -vel);
+  else if (c == "GIRAR_IZQ")  mover(-vel,  vel);   // gira sobre su eje
+  else if (c == "GIRAR_DER")  mover( vel, -vel);
+  else                        mover(0, 0);         // DETENER
+}
+
+// ==================== CÁMARA ====================
+bool iniciarCamara() {
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer   = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk     = XCLK_GPIO_NUM;
+  config.pin_pclk     = PCLK_GPIO_NUM;
+  config.pin_vsync    = VSYNC_GPIO_NUM;
+  config.pin_href     = HREF_GPIO_NUM;
+  config.pin_sccb_sda = SIOD_GPIO_NUM;
+  config.pin_sccb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn     = PWDN_GPIO_NUM;
+  config.pin_reset    = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  config.frame_size   = FRAMESIZE_QVGA;      // 320x240
+  config.jpeg_quality = 20;
+  config.grab_mode    = CAMERA_GRAB_LATEST;  // siempre el cuadro más reciente
+
+  if (psramFound()) {
+    config.fb_count    = 2;
+    config.fb_location = CAMERA_FB_IN_PSRAM;
+  } else {
+    config.fb_count    = 1;
+    config.fb_location = CAMERA_FB_IN_DRAM;
+  }
+
+  if (esp_camera_init(&config) != ESP_OK) return false;
+
+  sensor_t* s = esp_camera_sensor_get();
+  s->set_vflip(s, VOLTEAR_VERTICAL ? 1 : 0);
+  s->set_hmirror(s, ESPEJO_HORIZONTAL ? 1 : 0);
+  return true;
+}
+
+// ==================== SERVIDOR DE VIDEO MJPEG ====================
+#define PART_BOUNDARY "123456789000000000000987654321"
+static const char* STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=" PART_BOUNDARY;
+static const char* STREAM_BOUNDARY     = "\r\n--" PART_BOUNDARY "\r\n";
+static const char* STREAM_PART         = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
+
+static esp_err_t manejadorStream(httpd_req_t* req) {
+  char encabezado[64];
+  esp_err_t res = httpd_resp_set_type(req, STREAM_CONTENT_TYPE);
+  if (res != ESP_OK) return res;
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+  while (true) {
+    camera_fb_t* fb = esp_camera_fb_get();
+    if (!fb) { res = ESP_FAIL; break; }
+
+    size_t largo = snprintf(encabezado, sizeof(encabezado), STREAM_PART, fb->len);
+    res = httpd_resp_send_chunk(req, STREAM_BOUNDARY, strlen(STREAM_BOUNDARY));
+    if (res == ESP_OK) res = httpd_resp_send_chunk(req, encabezado, largo);
+    if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char*)fb->buf, fb->len);
+    esp_camera_fb_return(fb);
+
+    if (res != ESP_OK) break;   // la laptop cerró la conexión
+  }
+  return res;
+}
+
+void iniciarServidorVideo() {
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  config.server_port = 81;
+  httpd_uri_t uriStream = { .uri = "/stream", .method = HTTP_GET,
+                            .handler = manejadorStream, .user_ctx = NULL };
+  if (httpd_start(&servidorStream, &config) == ESP_OK) {
+    httpd_register_uri_handler(servidorStream, &uriStream);
+  }
+}
+
+// ==================== WI-FI ====================
+void conectarWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+  WiFi.setAutoReconnect(true);
+  for (auto &r : REDES) wifiMulti.addAP(r[0], r[1]);
+  Serial.print("Buscando redes conocidas");
+  while (wifiMulti.run() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+  Serial.println("============================================");
+  Serial.print  ("  Red: ");
+  Serial.println(WiFi.SSID());
+  Serial.print  ("  Conectado. IP del auto: ");
+  Serial.println(WiFi.localIP());
+  Serial.print  ("  Video:    http://");
+  Serial.print  (WiFi.localIP());
+  Serial.println(":81/stream");
+  Serial.print  ("  Comandos: UDP puerto ");
+  Serial.println(UDP_PORT);
+  Serial.println("============================================");
+}
+
+// ==================== SETUP ====================
+void setup() {
+  Serial.begin(115200);
+  Serial.println("\nIniciando vehiculo (firmware v2)...");
+
+  pinMode(LED_FLASH_PIN, OUTPUT);
+  digitalWrite(LED_FLASH_PIN, LOW);
+
+  if (!iniciarCamara()) {
+    Serial.println("ERROR: no se pudo iniciar la camara. Reiniciando...");
+    delay(2000);
+    ESP.restart();
+  }
+  iniciarMotores();   // después de la cámara, motores apagados
+  conectarWiFi();
+  iniciarServidorVideo();
+  udp.begin(UDP_PORT);
+  Serial.println("Listo. Esperando comandos (detenido).");
+}
+
+// ==================== LOOP ====================
+void loop() {
+  // 1) ¿Llegó un comando?
+  int tam = udp.parsePacket();
+  if (tam > 0) {
+    char buf[80];
+    int n = udp.read(buf, sizeof(buf) - 1);
+    if (n < 0) n = 0;
+    buf[n] = '\0';
+
+    char* clave = strtok(buf,  ";");
+    char* seqS  = strtok(NULL, ";");
+    char* cmd   = strtok(NULL, ";");
+    char* p1S   = strtok(NULL, ";");
+    char* p2S   = strtok(NULL, ";");
+
+    // Seguridad: clave incorrecta -> se ignora sin responder
+    if (clave && seqS && cmd && strcmp(clave, CLAVE) == 0) {
+      long seq = atol(seqS);
+
+      // Anti-repetición: solo números de secuencia nuevos.
+      // Si la laptop se reinicia, vuelve a empezar en 1 y se acepta.
+      bool reinicio = (seq <= 5);
+      if (seq > ultimoSeq || reinicio) {
+        ultimoSeq = seq;
+
+        String c = String(cmd);
+        c.trim();
+        int p1 = p1S ? atoi(p1S) : 0;
+        int p2 = p2S ? atoi(p2S) : 0;
+        bool valido = esComandoValido(c);
+
+        if (valido) {
+          if (c != comandoActual) {
+            Serial.print("Comando: ");
+            Serial.println(c);
+          }
+          aplicarComando(c, p1, p2);
+          comandoActual   = c;
+          ultimoComandoMs = millis();
+          enFailsafe      = false;
+        }
+        udp.beginPacket(udp.remoteIP(), udp.remotePort());
+        udp.printf("%s;%ld", valido ? "ACK" : "ERR", seq);
+        udp.endPacket();
+      }
+    }
+  }
+
+  // 2) FAIL-SAFE: sin comandos recientes -> detenerse
+  if (!enFailsafe && millis() - ultimoComandoMs > FAILSAFE_MS) {
+    mover(0, 0);
+    comandoActual = "DETENER";
+    enFailsafe    = true;
+    Serial.println("FAIL-SAFE: sin comandos, auto detenido");
+  }
+
+  // 3) Si se pierde el Wi-Fi, detenerse (se reconecta solo)
+  if (WiFi.status() != WL_CONNECTED && !enFailsafe) {
+    mover(0, 0);
+    comandoActual = "DETENER";
+    enFailsafe    = true;
+    Serial.println("Wi-Fi perdido: auto detenido");
+  }
+
+  delay(1);
+}

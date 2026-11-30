@@ -1,0 +1,359 @@
+{
+  "auto": {
+    "ip": "172.20.10.2",
+    "puerto_udp": 4210,
+    "puerto_stream": 81,
+    "ruta_stream": "/stream"
+  },
+  "video": {
+    "indice_webcam": 0,
+    "ancho": 320,
+    "alto": 240,
+    "max_antiguedad_cuadro_s": 1.0,
+    "espera_reconexion_s": 2.0,
+    "timeout_conexion_ms": 3000
+  },
+  "yolo": {
+    "usar_coco": false,
+    "modelo": "yolov8n.pt",
+    "imgsz": 320,
+    "confianza": 0.45,
+    "cada_n_cuadros": 1,
+    "cada_n_cuadros_si_lento": 2,
+    "fps_minimo_dos_modelos": 12,
+    "clases_persona": [
+      "person"
+    ],
+    "clases_obstaculo": [
+      "bottle",
+      "cup",
+      "chair",
+      "backpack",
+      "suitcase",
+      "potted plant",
+      "teddy bear",
+      "sports ball",
+      "book",
+      "car",
+      "vase",
+      "handbag"
+    ]
+  },
+  "senales": {
+    "modelo": "modelo/best_v2.pt",
+    "modelo_respaldo": "modelo/best.pt",
+    "imgsz": 320,
+    "confianza": 0.5,
+    "confianza_peaton": 0.3,
+    "cada_n_cuadros": 1,
+    "conf_min_por_clase": {
+      "alto": 0.75,
+      "avanzar": 0.6,
+      "izquierda": 0.6,
+      "derecha": 0.6
+    },
+    "y_min_base_senal": 0.35,
+    "margen_borde_superior_px": 2,
+    "max_relacion_alto_ancho": 2.0
+  },
+  "zonas": {
+    "limite_izq": 0.33,
+    "limite_der": 0.66
+  },
+  "carril": {
+    "carril_objetivo": "derecho",
+    "metodo": "ambos",
+    "roi_inicio_y": 0.55,
+    "desenfoque_kernel": 5,
+    "blanco_bajo": [
+      0,
+      0,
+      170
+    ],
+    "blanco_alto": [
+      179,
+      60,
+      255
+    ],
+    "amarillo_bajo": [
+      18,
+      80,
+      100
+    ],
+    "amarillo_alto": [
+      35,
+      255,
+      255
+    ],
+    "canny_bajo": 60,
+    "canny_alto": 160,
+    "usar_linea_amarilla": true,
+    "solo_linea": true,
+    "tiempo_prediccion_linea_s": 1.5,
+    "velocidad_sin_linea": 115,
+    "modo_linea": "sobre_linea",
+    "deteccion_linea": "forma",
+    "objetivo_linea": 0.533,
+    "guia_v_min": 150,
+    "guia_ancho_min": 0.02,
+    "guia_ancho_max": 0.22,
+    "guia_area_min": 20,
+    "guia_max_verde_dentro": 0.05,
+    "guia_franja_lado_px": 10,
+    "guia_hueco_px": 2,
+    "guia_contraste_min": 40,
+    "guia_max_verde_lados": 0.02,
+    "guia_distancia_orilla": 0.08,
+    "guia_min_alineados": 2,
+    "guia_tolerancia_recta": 0.05,
+    "guia_pendiente_max": 2.0,
+    "guia_tolerancia_memoria": 0.1,
+    "guia_min_asfalto_lados": 0.6,
+    "orilla_requiere_fuera_de_pista": true,
+    "orilla_ventana_px": 10,
+    "offset_carril": 0.25,
+    "franjas_linea": 8,
+    "memoria_linea_s": 0.5,
+    "peso_memoria_linea": 0.4,
+    "grado_ajuste_linea": 1,
+    "salto_max_linea": 0.25,
+    "asfalto_bajo": [
+      0,
+      0,
+      77
+    ],
+    "asfalto_alto": [
+      179,
+      74,
+      145
+    ],
+    "verde_bajo": [
+      45,
+      60,
+      30
+    ],
+    "verde_alto": [
+      90,
+      255,
+      255
+    ],
+    "franjas_asfalto": 5,
+    "fraccion_columna_asfalto": 0.5,
+    "max_hueco_tramo_px": 6,
+    "ancho_min_tramo": 0.06,
+    "margen_conexion_tramo": 0.05,
+    "offset_asfalto": 0.0,
+    "lado_orilla": "derecha",
+    "objetivo_orilla_der": [
+      0.95,
+      0.92,
+      0.92,
+      0.92,
+      0.92
+    ],
+    "objetivo_orilla_izq": [
+      0.05,
+      0.428,
+      0.12,
+      0.16,
+      0.08
+    ],
+    "max_hueco_orilla_px": 8,
+    "margen_fuera": 0.05,
+    "min_asfalto_fuera": 0.9,
+    "min_franjas_orilla": 2,
+    "margen_calibracion_orilla": 0.0,
+    "max_objetivo_orilla_der": 0.92,
+    "min_objetivo_orilla_izq": 0.08,
+    "min_ancho_isla": 0.15,
+    "isla_requiere_blanco": true,
+    "preferencia_bifurcacion": "derecha",
+    "ventana_giro_bifurcacion_s": 4.0,
+    "min_fraccion_asfalto": 0.15,
+    "parche_calibracion": [
+      0.2,
+      0.15
+    ],
+    "min_pixeles_calibrar_amarillo": 40,
+    "min_pixeles_columna": 3,
+    "min_franjas_validas": 2,
+    "pesos_franjas": [
+      0,
+      0,
+      0.35,
+      0.35,
+      0.3
+    ],
+    "centro_objetivo": 0.5,
+    "kp": 55,
+    "kd": 12,
+    "ki": 0.15,
+    "limite_integral": 0.3,
+    "k_angulo": 0.8,
+    "umbral_giro_cerrado": 0.25,
+    "umbral_pivote": 0.6,
+    "vel_exterior_min_giro": 140,
+    "vel_reversa_pivote": 120,
+    "max_diferencia_giro_cerrado": 160,
+    "max_diferencia_pivote": 260,
+    "suavizado_error": 0.55,
+    "max_diferencia_ruedas": 100,
+    "max_cambio_por_cuadro": 35,
+    "velocidad_base": 120,
+    "velocidad_rueda_min": 110,
+    "velocidad_rueda_max": 230,
+    "color_guia_hsv": [
+      0,
+      1,
+      254
+    ]
+  },
+  "opencv_obstaculos": {
+    "activado": true,
+    "metodo": "canny",
+    "roi_inicio_y": 0.6,
+    "desenfoque_kernel": 5,
+    "canny_bajo": 50,
+    "canny_alto": 150,
+    "iteraciones_dilatacion": 2,
+    "area_minima_contorno": 150,
+    "umbral_ocupacion_zona": 0.18,
+    "margen_lineas_carril": 3
+  },
+  "calidad_imagen": {
+    "brillo_minimo": 25,
+    "brillo_cuadro_vacio": 15,
+    "max_cuadros_vacios_s": 1.0,
+    "nitidez_minima": 20,
+    "max_borrosa_s": 1.0
+  },
+  "decision": {
+    "esperar_senal_avanzar_al_iniciar": false,
+    "solo_en_pista": true,
+    "radio_pies_px": 6,
+    "altura_minima_pies": 0.5,
+    "area_persona_minima": 0.01,
+    "area_persona_grande": 0.15,
+    "margen_carril_persona": 0.05,
+    "umbral_confianza_senal": 0.5,
+    "cuadros_seguidos_senal": 3,
+    "umbral_confianza_peaton": 0.45,
+    "cuadros_seguidos_peaton": 2,
+    "umbral_peaton_1_cuadro": 0.6,
+    "tiempo_libre_peaton_s": 1.0,
+    "ventana_confirmacion_s": 1.5,
+    "altura_activacion_senal": 0.2,
+    "tiempo_alto_s": 3.0,
+    "tiempo_ignorar_alto_s": 5.0,
+    "preparacion_tiempo_s": 0,
+    "preparacion_distancia_cm": 0,
+    "velocidad_estimada_cm_s": 30,
+    "giro_izquierda": [
+      30,
+      200
+    ],
+    "giro_derecha": [
+      200,
+      30
+    ],
+    "giro_tiempo_s": 0.8,
+    "giro_dirigido_max_s": 3.0,
+    "giro_linea_cuadros_estable": 3,
+    "giro_linea_error_max": 0.3,
+    "avanzar_recto_s": 3.0,
+    "tiempo_ignorar_giro_s": 5.0,
+    "modo_obstaculo": "detener",
+    "segundos_libre_para_seguir": 1.0,
+    "area_obstaculo_zona": 0.03,
+    "area_obstaculo_muy_cercano": 0.25,
+    "confirmacion_obstaculo_k": 2,
+    "confirmacion_obstaculo_m": 3,
+    "tiempo_retroceso_s": 0.8,
+    "velocidad_retroceso": 150,
+    "tiempo_giro_tras_retroceso_s": 0.6,
+    "esquivar_obstaculo_lateral": false,
+    "esquive_rueda_lenta": 40,
+    "esquive_rueda_rapida": 180,
+    "giro_preferido": "izquierda",
+    "max_cuadros_sin_carril": 8,
+    "al_perder_carril": "buscar",
+    "busqueda_rueda_interna": -70,
+    "busqueda_rueda_externa": 90,
+    "tiempo_max_busqueda_s": 4.0,
+    "diferencia_reporte_giro": 120
+  },
+  "avance": {
+    "modo_avance": "pasos",
+    "t_parada_s": 0.3,
+    "t_asentar_s": 0.3,
+    "t_paso_s": 0.15,
+    "vel_paso": 140,
+    "max_cambio_por_paso": 80,
+    "max_espera_cuadro_s": 0.9,
+    "pasos_antes_de_girar": 2,
+    "pasos_antes_de_alto": 0,
+    "max_dif_pasos": 160,
+    "umbral_giro_cerrado_pasos": 0.45,
+    "extra_exterior_cerrado": 40,
+    "vel_interior_cerrado": 0,
+    "umbral_pivote_pasos": 0.7,
+    "vel_exterior_pivote": 170,
+    "vel_interior_pivote": -100,
+    "t_paso_giro_s": 0.15,
+    "max_pasos_giro": 10,
+    "min_pasos_giro": 2,
+    "error_fin_giro": 0.4,
+    "giro_45_activado": true,
+    "pasos_giro_45": 3,
+    "max_pasos_recto_tras_giro": 6
+  },
+  "busqueda_en_curva": {
+    "activado": true,
+    "umbral_error": 0.3,
+    "umbral_angulo": 0.4,
+    "pasos_memoria": 3,
+    "t_paso_busqueda_s": 0.12,
+    "max_pasos_busqueda": 8,
+    "rueda_interior": -120,
+    "rueda_exterior": 150,
+    "cuadros_para_recuperar": 2
+  },
+  "velocidades": {
+    "AVANZAR": 160,
+    "GIRAR_IZQ": 150,
+    "GIRAR_DER": 150,
+    "RETROCEDER": 150
+  },
+  "comunicacion": {
+    "intervalo_envio_s": 0.1,
+    "tiempo_max_espera_ack_s": 1.0,
+    "max_sin_decision_s": 0.5,
+    "rellenar_parametros": false,
+    "repeticiones_detener_al_salir": 5,
+    "muestras_promedio_latencia": 20
+  },
+  "nube": {
+    "api_url": "https://visioncar-api.onrender.com",
+    "carrito_id": "celula-1",
+    "archivo_env": ".env",
+    "intervalo_evento_s": 2.0,
+    "intervalo_minimo_eventos_s": 0.5,
+    "intervalo_control_s": 0.3,
+    "timeout_control_s": 0.8,
+    "max_sin_respuesta_control_s": 1.0,
+    "timeout_envio_s": 5.0,
+    "reintento_s": 5.0,
+    "lote_maximo": 50,
+    "lote_pendientes": 200,
+    "archivo_pendientes": "pendientes.jsonl",
+    "archivo_rechazados": "rechazados.jsonl"
+  },
+  "interfaz": {
+    "escala_video": 2,
+    "ancho_panel": 320
+  },
+  "registro": {
+    "activado": true,
+    "carpeta": "registros"
+  }
+}
