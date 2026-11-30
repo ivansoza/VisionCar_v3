@@ -1,6 +1,6 @@
 {
   "auto": {
-    "ip": "172.20.10.2",
+    "ip": "192.168.4.1",
     "puerto_udp": 4210,
     "puerto_stream": 81,
     "ruta_stream": "/stream"

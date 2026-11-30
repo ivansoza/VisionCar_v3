@@ -130,6 +130,7 @@ class DatosPantalla:
     acks: int = 0
     perdidos: int = 0
     carrito_responde: bool = False
+    bloqueado_por_pagina: bool = False   # firmware v3: la página web tiene el control
     vigilante: bool = False
     emergencia: bool = False
     pausado: bool = False
@@ -457,6 +458,8 @@ class Interfaz:
             texto, color = "ENVIO PAUSADO (prueba fail-safe)", AMARILLO
         elif datos.vigilante:
             texto, color = "VIGILANTE: ciclo trabado -> DETENER", ROJO
+        elif datos.bloqueado_por_pagina:
+            texto, color = "BLOQUEADA: 'Permitir IA' en la pagina", NARANJA
         elif not datos.carrito_responde:
             texto, color = "Carrito no responde (IP o CLAVE?)", ROJO
         else:

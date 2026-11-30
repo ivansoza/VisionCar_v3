@@ -21,6 +21,39 @@ Todas las decisiones se toman en la laptop. La ESP32-CAM transmite el video y ob
 
 ---
 
+## Inicio rápido con el firmware v3
+
+**El modelo ya está entrenado** (`modelo/best_v2.pt`): no hay que entrenar nada para usarlo.
+Necesitas Python 3.11, 3.12 o 3.13. En Mac y Linux puede ser `python3` en lugar de `python`.
+
+```bash
+git clone https://github.com/ivansoza/VisionCar_v3.git
+cd VisionCar_v3/ia
+python ejecutar.py instalar   # una sola vez y CON internet (unos 2 GB libres)
+```
+
+Después conecta la laptop a la red del carrito (**VisionCar-7A**). La IP del carrito siempre es
+`192.168.4.1` (donde este documento mencione una IP `172.20.10.x`, usa esa).
+
+```bash
+python ejecutar.py prueba     # video + IA, sin mover las ruedas (apaga "Ver video aquí" en la página)
+python ejecutar.py auto       # la IA maneja: ¡el carrito SE MUEVE!
+```
+
+**Volver a entrenar** solo hace falta para agregar señales o mejorar la detección. Las fotos de
+`dataset/` no traen etiquetas (recuadros), así que no bastan para entrenar YOLO: se necesita el
+dataset etiquetado (`data.yaml`, imágenes y labels). `best_v2.pt` se entrenó con `Robot-Car-Traffic-Signs-2`.
+
+- `CLAVE_UDP` (archivo `.env`) debe ser igual a la **clave de la página**, no a la contraseña del Wi-Fi.
+- La página (`http://192.168.4.1`) siempre gana. Si la usas para manejar, detener o usar rutas, la IA
+  queda bloqueada (el carrito responde `MANUAL;SEQ`) hasta presionar **Permitir IA**.
+- El video solo admite un cliente. Con la IA conectada, la página se lo deja a la laptop.
+- La red del carrito no tiene internet, por eso `prueba` y `auto` usan `--sin-nube`. Si además tienes
+  internet por cable, puedes usar `python ejecutar.py nube` (necesita `TOKEN_CARRITO` en `.env`).
+- El entorno de Python está en `~/.venvs/visioncar`, fuera de la carpeta del sketch de Arduino.
+
+---
+
 ## 1. Archivos
 
 | Archivo | Etapa | Qué hace |

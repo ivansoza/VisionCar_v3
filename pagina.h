@@ -38,6 +38,11 @@ const char PAGINA_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
   .barra.alerta i{background:#f97316}
   #sugerencia{font-weight:bold;color:#22d3ee;margin:6px 0}
   #bitacora{font-family:ui-monospace,monospace;font-size:11px;color:#7dd3fc;height:84px;overflow:hidden;background:#05101a;border-radius:6px;padding:4px 6px;margin-top:6px}
+  .ia.manda{border-color:#22c55e;background:#0a1f14}
+  .ia.bloqueada{border-color:#f97316}
+  #iaEstado{font-weight:bold;margin:4px 0}
+  #iaPermitir{width:100%;margin-top:6px;background:#166534}
+  #iaPermitir:disabled{opacity:.5}
   .chip{font-size:11px;padding:2px 6px;border-radius:10px;background:#164e63;color:#a5f3fc}
 </style>
 </head>
@@ -50,6 +55,18 @@ const char PAGINA_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
     <div id="sinVideo">Conéctate para ver el video</div>
     <img id="video" crossorigin="anonymous" alt="">
     <canvas id="capa"></canvas>
+  </div>
+
+  <label class="nota"><input id="verVideo" type="checkbox" checked> Ver video aquí
+    (apágalo si usas la laptop con <b>--sin-motores</b>)</label>
+
+  <div class="ia" id="panelIA">
+    <h4>🤖 IA de la laptop <span class="chip" id="iaChip">–</span></h4>
+    <div id="iaEstado">Conéctate para ver el estado</div>
+    <div>Comando: <span id="iaCmd">–</span> · Ruedas: <span id="iaRuedas">–</span></div>
+    <button id="iaPermitir" disabled>Permitir IA</button>
+    <p class="nota">Si manejas, detienes o usas una ruta desde aquí, la IA se bloquea hasta que
+      presiones «Permitir IA». Mientras la IA está conectada, el video lo usa la laptop.</p>
   </div>
 
   <div class="ia">
@@ -212,9 +229,57 @@ async function estado(){
     const e = JSON.parse(await pedir('/estado'));
     const que = e.grabando ? '🔴 Grabando' : e.reproduciendo ? `▶ Paso ${e.paso} de ${e.pasos}` : 'En espera';
     $('estado').textContent = `${que} · ${e.pasos} pasos · ${(e.ms/1000).toFixed(1)} s`;
-  }catch(e){ $('estado').textContent = 'Sin conexión' }
+    pintarIA(e);
+    iaConectada = e.ia;
+    actualizarVideo();
+  }catch(e){
+    $('estado').textContent = 'Sin conexión';
+    $('iaChip').textContent = '–';
+    $('iaEstado').textContent = 'Sin conexión con el auto';
+    $('panelIA').className = 'ia';
+  }
 }
 setInterval(estado, 1000);
+
+// ---------- IA de la laptop ----------
+function pintarIA(e){
+  const manda = e.ia && e.iaPermitida;
+  $('panelIA').className = 'ia' + (manda ? ' manda' : e.iaPermitida ? '' : ' bloqueada');
+  $('iaChip').textContent = e.ia ? 'conectada' : 'desconectada';
+  $('iaEstado').textContent =
+    manda           ? '🟢 La IA tiene el control' :
+    e.ia            ? '🟠 IA bloqueada: control desde la página' :
+    e.iaPermitida   ? 'Lista: abre el programa en la laptop' :
+                      '🟠 IA bloqueada (programa cerrado)';
+  $('iaCmd').textContent = e.iaCmd;
+  $('iaRuedas').textContent = `${e.izq} / ${e.der}`;
+  $('iaPermitir').disabled = e.iaPermitida;
+}
+$('iaPermitir').onclick = () => {
+  $('iaPermitir').blur();
+  if(confirm('El auto puede empezar a moverse solo. ¿Permitir la IA?')) accion('ia');
+};
+
+// El ESP32 solo transmite a UN cliente: si la IA está conectada, la página suelta el video
+const VACIO = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+let iaConectada = false, hayCamara = false, videoActivo = false;
+function actualizarVideo(){
+  const quiero = conectado && hayCamara && $('verVideo').checked && !iaConectada;
+  if(quiero !== videoActivo){
+    videoActivo = quiero;
+    anterior = null;
+    cctx.clearRect(0, 0, capa.width, capa.height);
+    $('video').src = quiero ? `http://${location.hostname}:81/stream?t=${Date.now()}` : VACIO;
+    if(!quiero) $('modoIA').textContent = 'sin video';
+  }
+  if(!quiero){
+    $('sinVideo').style.display = 'flex';
+    $('sinVideo').textContent = !conectado ? 'Conéctate para ver el video' :
+      !hayCamara ? 'Cámara no detectada' :
+      iaConectada ? '🤖 El video lo está usando la IA' : 'Video apagado';
+  }
+}
+$('verVideo').onchange = actualizarVideo;
 
 // ---------- Ajustes guardados en el ESP32 ----------
 for(let c = 1; c <= 11; c++) $('c_canal').add(new Option(c, c));
@@ -251,6 +316,7 @@ $('fabrica').onclick = async () => {
     await mandarAjustes({fabrica:'1'});
     $('clave').value = ''; guardarLocal('');
     conectado = false;
+    actualizarVideo();
     aviso('Valores de fábrica. Vuelve a conectarte con la clave original.');
   }catch(e){ aviso(e.message) }
 };
@@ -261,11 +327,10 @@ async function conectar(){
     conectado = true;
     guardarLocal($('clave').value);
     const c = await leerAjustes();
-    if(c.camara) $('video').src = `http://${location.hostname}:81/stream`;
-    else $('sinVideo').textContent = 'Cámara no detectada';
+    hayCamara = c.camara;
     $('clave').blur();
     aviso('Conectado');
-    estado();
+    await estado();      // primero se ve si la IA usa el video; luego se abre
   }catch(e){ aviso(e.message) }
 }
 
@@ -311,8 +376,8 @@ let anterior = null, cuadros = 0, demo = false, ultimoLog = '', tiempos = [];
 const suave = {mov:0, obs:0, lado:0.5, luz:0};    // valores suavizados
 const ema = (k, v, a=0.3) => suave[k] = suave[k] * (1-a) + v * a;
 
-$('video').onload = () => $('sinVideo').style.display = 'none';
-$('video').onerror = () => { $('sinVideo').style.display = 'flex'; $('sinVideo').textContent = 'Sin video' };
+$('video').onload = () => { if(videoActivo) $('sinVideo').style.display = 'none' };
+$('video').onerror = () => { if(!videoActivo) return; $('sinVideo').style.display = 'flex'; $('sinVideo').textContent = 'Sin video' };
 
 function log(t){
   if(t === ultimoLog) return;
@@ -415,7 +480,7 @@ function dibujar(r){
 
 function pasoIA(){
   if(!$('iaOn').checked){ cctx.clearRect(0, 0, capa.width, capa.height); return }
-  if(!$('video').naturalWidth && !demo) return;
+  if(!videoActivo || (!$('video').naturalWidth && !demo)) return;
   const g = demo ? null : leerCuadro();
   const r = g ? analizarReal(g) : (demo ? analizarDemo() : null);
   if(!r) return;

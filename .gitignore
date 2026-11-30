@@ -1,0 +1,18 @@
+# Secretos
+.env
+# Firmware v2: tiene contraseñas de Wi-Fi
+1.txt
+
+# Python y archivos que genera la IA
+__pycache__/
+*.pyc
+.venv/
+venv/
+ia/registros/
+ia/pendientes.jsonl
+ia/rechazados.jsonl
+
+.DS_Store
+
+# Contraseñas de acceso
+CONTRASENAS.txt

@@ -23,6 +23,17 @@
  *  Formato de una ruta (texto, una línea por paso):
  *     duracion_ms,rueda_izq,rueda_der
  *
+ *  IA desde la laptop (carpeta ia/): comandos por UDP, puerto 4210
+ *     Laptop -> auto:  CLAVE;SEQ;COMANDO;P1;P2   (CLAVE = la de la página)
+ *        AVANZAR, RETROCEDER, GIRAR_IZQ, GIRAR_DER: P1 = velocidad (0 = normal)
+ *        MOVER: P1 = rueda izquierda, P2 = rueda derecha (-255 a 255)
+ *        DETENER
+ *     Auto -> laptop:  ACK;SEQ     comando aplicado
+ *                      ERR;SEQ     comando desconocido
+ *                      MANUAL;SEQ  la página tiene el control: no se aplicó
+ *     La página siempre gana: al usarla, la IA queda bloqueada hasta
+ *     presionar "Permitir IA". El video solo admite UN cliente a la vez.
+ *
  *  Placa en Arduino: "ESP32 Dev Module"
  *  Archivos del sketch: VisionCar_v3.ino y pagina.h
  * ============================================================
@@ -30,6 +41,7 @@
 
 #include "esp_camera.h"
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include "esp_http_server.h"
 #include <LittleFS.h>
 #include <Preferences.h>
@@ -56,6 +68,13 @@ const int AP_MAX_CLIENTES = 4;
 const IPAddress AP_IP     (192, 168, 4, 1);
 const IPAddress AP_MASCARA(255, 255, 255, 0);
 const int PIN_BOOT = 0;              // botón BOOT de la placa
+
+// Control desde la laptop (IA)
+const uint16_t UDP_PORT       = 4210;
+const uint16_t IA_FAILSAFE_MS = 500;   // máximo sin comandos de la IA
+const uint16_t IA_ACTIVA_MS   = 1500;  // sin mensajes por más tiempo = desconectada
+const int      IA_VEL_DEFECTO = 200;   // si la laptop manda velocidad 0
+const int      IA_VEL_GIRO    = 170;
 
 // Rutas grabadas
 const int    MAX_PASOS = 1000;      // cambios de movimiento por ruta
@@ -215,6 +234,18 @@ httpd_handle_t servidorWeb    = NULL;
 httpd_handle_t servidorStream = NULL;
 bool camaraLista = false;
 
+// Control desde la laptop (IA)
+WiFiUDP   udp;
+bool      iaPermitida   = true;    // false: la página tiene el control
+bool      iaVista       = false;   // ya llegó algún mensaje válido
+bool      comandoDeIA   = false;   // el último comando aplicado fue de la IA
+uint32_t  ultimoIaMs    = 0;
+long      ultimoSeq     = 0;
+IPAddress iaIP;
+uint16_t  iaPuerto      = 0;
+char      iaComando[12] = "-";
+int       ruedaIzq = 0, ruedaDer = 0;   // última velocidad pedida a cada rueda
+
 // El loop() y el servidor web corren en tareas distintas:
 // este candado evita que modifiquen la ruta o los motores a la vez.
 SemaphoreHandle_t candado = NULL;
@@ -271,6 +302,8 @@ void motor(int pinA, int canalA, int pinB, int canalB, int vel) {
 void mover(int izq, int der) {
   izq = constrain(izq, -255, 255);
   der = constrain(der, -255, 255);
+  ruedaIzq = izq;
+  ruedaDer = der;
   if (cfg.intercambio) { int t = izq; izq = der; der = t; }
   if (cfg.invIzq) izq = -izq;
   if (cfg.invDer) der = -der;
@@ -376,6 +409,106 @@ void comandoManual(int izq, int der) {
   conducir(izq, der);
   ultimoComandoMs = millis();
   enFailsafe      = false;
+  comandoDeIA     = false;
+}
+
+// La página toma el control: la IA queda bloqueada hasta "Permitir IA"
+void tomarControl() {
+  if (comandoDeIA) detenerTodo();
+  comandoDeIA = false;
+  iaPermitida = false;
+}
+
+// ==================== COMANDOS DE LA IA (UDP) ====================
+bool iaActiva() {
+  return iaVista && millis() - ultimoIaMs < IA_ACTIVA_MS;
+}
+
+// Entero completo dentro de un rango; false si trae otra cosa
+bool leerEntero(const char* s, long minimo, long maximo, long& valor) {
+  if (!s || !*s) return false;
+  char* fin;
+  valor = strtol(s, &fin, 10);
+  while (*fin == '\r' || *fin == '\n' || *fin == ' ') fin++;
+  return *fin == '\0' && valor >= minimo && valor <= maximo;
+}
+
+// Convierte un comando de la IA en velocidades; false si no es válido
+bool comandoARuedas(const char* c, const char* p1S, const char* p2S, int& izq, int& der) {
+  long p1 = 0, p2 = 0;
+  izq = der = 0;
+  if (!strcmp(c, "DETENER")) return true;
+  if (!strcmp(c, "MOVER")) {
+    if (!leerEntero(p1S, -255, 255, p1) || !leerEntero(p2S, -255, 255, p2)) return false;
+    izq = p1; der = p2;
+    return true;
+  }
+  if (p1S && !leerEntero(p1S, 0, 255, p1)) return false;
+  bool giro = !strcmp(c, "GIRAR_IZQ") || !strcmp(c, "GIRAR_DER");
+  int v = p1 > 0 ? p1 : (giro ? IA_VEL_GIRO : IA_VEL_DEFECTO);
+  if      (!strcmp(c, "AVANZAR"))    { izq =  v; der =  v; }
+  else if (!strcmp(c, "RETROCEDER")) { izq = -v; der = -v; }
+  else if (!strcmp(c, "GIRAR_IZQ"))  { izq = -v; der =  v; }
+  else if (!strcmp(c, "GIRAR_DER"))  { izq =  v; der = -v; }
+  else return false;
+  return true;
+}
+
+// Procesa un mensaje. Con la clave mal o un SEQ repetido no responde.
+void procesarMensajeIA(char* buf) {
+  char* resto;
+  char* clave = strtok_r(buf,  ";", &resto);
+  char* seqS  = strtok_r(NULL,  ";", &resto);
+  char* cmd   = strtok_r(NULL,  ";", &resto);
+  char* p1S   = strtok_r(NULL,  ";", &resto);
+  char* p2S   = strtok_r(NULL,  ";", &resto);
+  long seq;
+  if (!clave || !cmd || strcmp(clave, cfg.clave) != 0) return;
+  if (!leerEntero(seqS, 1, 2147483647L, seq)) return;
+  for (char* f = cmd + strlen(cmd); f > cmd && isspace((unsigned char)f[-1]); ) *--f = '\0';
+
+  // Cada vez que se abre el programa usa otro puerto y SEQ vuelve a 1.
+  // Solo se acepta otro programa si el anterior ya dejó de enviar.
+  IPAddress ip     = udp.remoteIP();
+  uint16_t  puerto = udp.remotePort();
+  bool mismo = iaVista && ip == iaIP && puerto == iaPuerto;
+  if (mismo ? seq <= ultimoSeq : iaActiva()) return;
+  iaIP       = ip;
+  iaPuerto   = puerto;
+  ultimoSeq  = seq;
+  ultimoIaMs = millis();
+  iaVista    = true;
+
+  int izq, der;
+  const char* respuesta;
+  if (!comandoARuedas(cmd, p1S, p2S, izq, der)) {
+    respuesta = "ERR";
+  } else if (!iaPermitida || reproduciendo) {
+    respuesta = "MANUAL";
+  } else {
+    strlcpy(iaComando, cmd, sizeof(iaComando));
+    conducir(izq, der);
+    ultimoComandoMs = millis();
+    enFailsafe      = false;
+    comandoDeIA     = true;
+    respuesta = "ACK";
+  }
+  udp.beginPacket(ip, puerto);
+  udp.printf("%s;%ld", respuesta, seq);
+  udp.endPacket();
+}
+
+// Atiende lo que haya llegado (con tope, para no frenar el fail-safe)
+void atenderIA() {
+  for (int i = 0; i < 8; i++) {
+    int tam = udp.parsePacket();
+    if (tam <= 0) return;
+    char buf[80];
+    int n = udp.read(buf, sizeof(buf) - 1);
+    if (n <= 0 || tam >= (int)sizeof(buf)) continue;   // vacío o demasiado largo
+    buf[n] = '\0';
+    procesarMensajeIA(buf);
+  }
 }
 
 // ---------- Rutas como texto ----------
@@ -613,12 +746,13 @@ static esp_err_t manejadorCmd(httpd_req_t* req) {
   if (!parametro(req, "i", i, sizeof(i)) || !parametro(req, "d", d, sizeof(d)))
     return responder(req, "400 Bad Request", "Faltan valores");
   xSemaphoreTake(candado, portMAX_DELAY);
+  tomarControl();
   comandoManual(atoi(i), atoi(d));
   xSemaphoreGive(candado);
   return responder(req, "200 OK", "OK");
 }
 
-// /accion?k=CLAVE&a=grabar|fin|play|stop|guardar|cargar|borrar&n=nombre
+// /accion?k=CLAVE&a=grabar|fin|play|stop|guardar|cargar|borrar|ia&n=nombre
 static esp_err_t manejadorAccion(httpd_req_t* req) {
   if (!autorizado(req)) return ESP_OK;
   char a[12] = "", n[24] = "";
@@ -629,7 +763,16 @@ static esp_err_t manejadorAccion(httpd_req_t* req) {
   const char* texto  = "OK";
 
   xSemaphoreTake(candado, portMAX_DELAY);
-  if      (!strcmp(a, "grabar")) { iniciarGrabacion(); texto = "Grabando: maneja el auto"; }
+  // Cualquier acción de la página bloquea a la IA, menos "ia" (que la permite)
+  if (strcmp(a, "ia")) tomarControl();
+  if (!strcmp(a, "ia")) {
+    finGrabacion();
+    detenerTodo();
+    comandoDeIA = false;
+    iaPermitida = true;
+    texto = "IA permitida: el auto puede moverse solo";
+  }
+  else if (!strcmp(a, "grabar")) { iniciarGrabacion(); texto = "Grabando: maneja el auto"; }
   else if (!strcmp(a, "fin"))    { finGrabacion(); detenerTodo(); texto = "Grabacion terminada"; }
   else if (!strcmp(a, "stop"))   { finGrabacion(); detenerTodo(); texto = "Detenido"; }
   else if (!strcmp(a, "play")) {
@@ -656,14 +799,17 @@ static esp_err_t manejadorAccion(httpd_req_t* req) {
 
 static esp_err_t manejadorEstado(httpd_req_t* req) {
   if (!autorizado(req)) return ESP_OK;
-  char json[160];
+  char json[320];
   xSemaphoreTake(candado, portMAX_DELAY);
   uint32_t total = 0;
   for (int i = 0; i < numPasos; i++) total += ruta[i].ms;
   snprintf(json, sizeof(json),
-           "{\"grabando\":%s,\"reproduciendo\":%s,\"pasos\":%d,\"paso\":%d,\"ms\":%lu}",
+           "{\"grabando\":%s,\"reproduciendo\":%s,\"pasos\":%d,\"paso\":%d,\"ms\":%lu,"
+           "\"ia\":%s,\"iaPermitida\":%s,\"iaCmd\":\"%s\",\"izq\":%d,\"der\":%d}",
            grabando ? "true" : "false", reproduciendo ? "true" : "false",
-           numPasos, reproduciendo ? pasoActual + 1 : 0, (unsigned long)total);
+           numPasos, reproduciendo ? pasoActual + 1 : 0, (unsigned long)total,
+           iaActiva() ? "true" : "false", iaPermitida ? "true" : "false",
+           comandoDeIA && !enFailsafe ? iaComando : "-", ruedaIzq, ruedaDer);
   xSemaphoreGive(candado);
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -784,6 +930,7 @@ static esp_err_t manejadorGuardarConfig(httpd_req_t* req) {
                    c.canal != cfg.canal;
   bool ok = fabrica ? (borrarConfig(), true) : guardarConfig(c);
   if (ok) {
+    tomarControl();
     detenerTodo();
     cfg = c;            // motores, cámara y clave se aplican al instante
     mover(0, 0);
@@ -849,6 +996,8 @@ void iniciarRedPropia() {
   Serial.print  ("  Video:        http://");
   Serial.print  (WiFi.softAPIP());
   Serial.println(":81/stream");
+  Serial.print  ("  IA (laptop):  UDP puerto ");
+  Serial.println(UDP_PORT);
   Serial.println("============================================");
 }
 
@@ -892,6 +1041,7 @@ void setup() {
   iniciarRedPropia();
   iniciarServidorWeb();
   if (camaraLista) iniciarServidorVideo();
+  if (!udp.begin(UDP_PORT)) Serial.println("ERROR: no se pudo abrir el puerto UDP de la IA");
   Serial.println("Listo. Esperando comandos (detenido).");
 }
 
@@ -899,11 +1049,17 @@ void setup() {
 void loop() {
   xSemaphoreTake(candado, portMAX_DELAY);
 
+  // 0) Comandos de la IA
+  atenderIA();
+
   // 1) Avanzar la ruta que se esté reproduciendo
   actualizarReproduccion();
 
-  // 2) FAIL-SAFE: sin comandos manuales recientes -> detenerse
-  if (!reproduciendo && !enFailsafe && millis() - ultimoComandoMs > cfg.failsafeMs) {
+  // 2) FAIL-SAFE: sin comandos recientes -> detenerse
+  //    (con la IA nunca espera más de IA_FAILSAFE_MS)
+  uint32_t limite = cfg.failsafeMs;
+  if (comandoDeIA && limite > IA_FAILSAFE_MS) limite = IA_FAILSAFE_MS;
+  if (!reproduciendo && !enFailsafe && millis() - ultimoComandoMs > limite) {
     detenerTodo();
     Serial.println("FAIL-SAFE: sin comandos, auto detenido");
   }

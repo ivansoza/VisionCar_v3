@@ -381,6 +381,7 @@ def main():
                 carril=p.carril, obstaculos=obstaculos, zonas_ocupadas=agente.zonas_ocupadas,
                 fps=fps, latencia_ms=latencia, enviados=cliente.enviados, acks=cliente.acks,
                 perdidos=cliente.perdidos, carrito_responde=cliente.responde,
+                bloqueado_por_pagina=cliente.bloqueado_por_pagina,
                 vigilante=cliente.vigilante_activo, emergencia=emergencia, pausado=cliente.pausado,
                 sin_auto=args.sin_motores, video_ok=p.video_ok, brillo=brillo, nitidez=nitidez,
                 nube_activa=not args.sin_nube, nube_conectada=nube.conectado, nube_mensaje=nube.mensaje,

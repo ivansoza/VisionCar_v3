@@ -10,6 +10,8 @@ Protocolo v2:
         MOVER;vel_izq;vel_der     (cada rueda de -255 a 255, para giros suaves)
         ej.  "<CLAVE_UDP>;57;MOVER;180;120"
     Carrito -> laptop :  "ACK;SEQ"   (si la CLAVE está mal, NO responde)
+                         "MANUAL;SEQ" (firmware v3: la página web tiene el control
+                                       y el comando NO se aplicó)
 
 Ideas clave:
 - El comando se reenvía cada ~100 ms AUNQUE NO CAMBIE: el carrito se
@@ -98,6 +100,7 @@ class ClienteUDP:
         self.acks = 0
         self.perdidos = 0         # comandos sin ACK a tiempo (¿IP o CLAVE incorrecta?)
         self.ultimo_ack = None    # hora (monotonic) del último ACK recibido
+        self.ultimo_manual = None # hora (monotonic) del último MANUAL (control desde la página)
         self.ultimo_texto = ""    # último mensaje enviado (para la pantalla)
 
         self._activo = False
@@ -156,6 +159,13 @@ class ClienteUDP:
     def responde(self):
         """True si llegó algún ACK en los últimos 2 segundos."""
         return self.ultimo_ack is not None and time.monotonic() - self.ultimo_ack < 2.0
+
+    @property
+    def bloqueado_por_pagina(self):
+        """True si la última respuesta reciente fue MANUAL: la página web tiene el control."""
+        manual, ack = self.ultimo_manual, self.ultimo_ack
+        return (manual is not None and time.monotonic() - manual < 2.0
+                and (ack is None or manual > ack))
 
     # ------------------------------------------------------------------
     def _armar_mensaje(self, seq, comando):
@@ -230,12 +240,15 @@ class ClienteUDP:
                 continue
 
             partes = datos.decode("ascii", errors="ignore").strip().split(";")
-            if len(partes) != 2 or partes[0] != "ACK" or not partes[1].isdigit():
+            if len(partes) != 2 or partes[0] not in ("ACK", "MANUAL") or not partes[1].isdigit():
                 continue
             seq = int(partes[1])
             ahora = time.monotonic()
             with self._candado:
                 hora_envio = self._pendientes.pop(seq, None)
+                if partes[0] == "MANUAL":
+                    self.ultimo_manual = ahora
+                    continue
                 self.acks += 1
                 self.ultimo_ack = ahora
                 if hora_envio is not None:
