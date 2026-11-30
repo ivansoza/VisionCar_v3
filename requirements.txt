@@ -1,0 +1,4 @@
+# Dependencias de la IA para Windows 64 bits (tambien Mac y Linux)
+# Python 3.11, 3.12 o 3.13
+# La lista esta en ia/requirements.txt; la API usa ia/api/requirements.txt
+-r ia/requirements.txt
